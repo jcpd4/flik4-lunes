@@ -5,6 +5,14 @@
 - La carpeta `knn2` de la Práctica 3, que funciona y compila con `make`, sin OpenMP.
 - MNIST descargado.
 
+**Código de partida (P3, sin tocar):**
+- 📁 **Ver la carpeta en GitHub:** [`prac3_knn/`](https://github.com/jcpd4/flik4-lunes/tree/main/prac3_knn)
+- 📦 **Descargar solo ese código en zip:** [prac3_knn.zip](https://github.com/jcpd4/flik4-lunes/raw/main/prac3_knn.zip)
+- 📦 **Descargar el repo entero en zip** (código de la P3 + versiones OpenMP + guía): [flik4-lunes-main.zip](https://github.com/jcpd4/flik4-lunes/archive/refs/heads/main.zip)
+
+> Los zips **no** traen las imágenes MNIST (52 MB). Se descargan con `./get_dataset.sh` (dentro de
+> `prac3_knn`) o con `make datos` (en el repo entero).
+
 ## Paso 1: copiar el código de la P3 sin tocarlo
 
 ```bash
