@@ -28,6 +28,11 @@
 // secuencial). Asi no se abre un "parallel for" dentro de cada tarea
 // (sobresuscripcion). Ademas se fija omp_set_max_active_levels(1) por seguridad.
 //
+// Demos INCORRECTAS a proposito (make carreras):
+//   -DDEMO_SIN_DEPEND : sin depend -> una evaluacion puede empezar antes de su split.
+//   -DDEMO_ANIDADO    : sin max_active_levels(1) y enlazado con el classifyAndEvaluate
+//                       PARALELO -> cada tarea abre otro equipo de hilos (sobresuscripcion).
+//
 // Uso: OMP_NUM_THREADS=8 ./knn_omp_tareas 4000 20000 1000 1 10 5
 //      GRAIN=16 (variable de entorno) cambia el grainsize del taskloop final.
 #include "comun.h"
@@ -64,11 +69,19 @@ static int fineTuningTareas(unsigned minK, unsigned maxK, const std::vector<TSam
     #pragma omp single
     {
         for (unsigned f = 0; f < folds; f++) {
+#ifdef DEMO_SIN_DEPEND
+            #pragma omp task firstprivate(f)                         // DEMO incorrecta: sin depend
+#else
             #pragma omp task depend(out: dep[f]) firstprivate(f)
+#endif
             dividir(dataset, folds, f, tr[f], va[f]);
 
             for (unsigned k = minK; k <= maxK; k++) {
+#ifdef DEMO_SIN_DEPEND
+                #pragma omp task firstprivate(f, k)                  // DEMO incorrecta: sin depend
+#else
                 #pragma omp task depend(in: dep[f]) firstprivate(f, k)
+#endif
                 {
                     KNN knn(tr[f], k);                          // privado de la tarea
                     std::vector<int> labels;                    // privado de la tarea
@@ -117,7 +130,9 @@ int main(int argc, char** argv) {
     const char* g = std::getenv("GRAIN");
     const int grain = g ? std::max(1, std::atoi(g)) : 16;
 
+#ifndef DEMO_ANIDADO
     omp_set_max_active_levels(1);   // evita paralelismo anidado inadvertido
+#endif
 
     std::vector<TSample> train, test;
     double tc = reloj();

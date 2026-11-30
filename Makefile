@@ -76,10 +76,14 @@ clean:
 	rm -rf build/knn_* build/obj build/gmon.out
 
 # --- Demostraciones de condiciones de carrera (INCORRECTAS a proposito) ---
-carreras: build/knn_sin_reduction build/knn_pushback
+carreras: build/knn_sin_reduction build/knn_pushback build/knn_tareas_sin_depend build/knn_tareas_anidado
 build/knn_sin_reduction: omp/main_bucles.cc omp/knn_omp.cc omp/comun.h | build
 	$(CXX) $(OPT) $(OMP) $(INC) -DSYNC=3 -DVERSION_NAME='"sin_reduction"' -o $@ omp/main_bucles.cc omp/knn_omp.cc $(CV) $(COMUN)
 build/knn_pushback: omp/main_bucles.cc omp/demo_pushback.cc omp/comun.h | build
 	$(CXX) $(OPT) $(OMP) $(INC) -DVERSION_NAME='"pushback"' -o $@ omp/main_bucles.cc omp/demo_pushback.cc $(CV) $(COMUN)
+build/knn_tareas_sin_depend: omp/main_tareas.cc omp/comun.h build/obj/knn_seq.o | build
+	$(CXX) $(OPT) $(OMP) $(INC) -DDEMO_SIN_DEPEND -o $@ omp/main_tareas.cc build/obj/knn_seq.o $(COMUN)
+build/knn_tareas_anidado: omp/main_tareas.cc omp/knn_omp.cc omp/comun.h | build
+	$(CXX) $(OPT) $(OMP) $(INC) -DDEMO_ANIDADO -o $@ omp/main_tareas.cc omp/knn_omp.cc $(COMUN)
 
 .PHONY: all variantes mpi ref datos clean carreras
