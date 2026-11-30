@@ -5,6 +5,7 @@
 #   make mpi        -> build/knn_mpi (version MPI de la Practica 3, para la Tarea 4)
 #   make ref        -> build/knn_p3_seq (secuencial ORIGINAL de la P3, para comprobar resultados)
 #   make datos      -> descarga MNIST en build/train y build/test
+#   make carreras   -> build/knn_sin_reduction y build/knn_pushback (demos INCORRECTAS a proposito)
 #
 # Todas las versiones usan las MISMAS opciones de optimizacion (-O2).
 # En Linux vale g++; en macOS hace falta el GCC de Homebrew (el g++ de Apple no trae OpenMP).
@@ -74,4 +75,11 @@ datos:
 clean:
 	rm -rf build/knn_* build/obj build/gmon.out
 
-.PHONY: all variantes mpi ref datos clean
+# --- Demostraciones de condiciones de carrera (INCORRECTAS a proposito) ---
+carreras: build/knn_sin_reduction build/knn_pushback
+build/knn_sin_reduction: omp/main_bucles.cc omp/knn_omp.cc omp/comun.h | build
+	$(CXX) $(OPT) $(OMP) $(INC) -DSYNC=3 -DVERSION_NAME='"sin_reduction"' -o $@ omp/main_bucles.cc omp/knn_omp.cc $(CV) $(COMUN)
+build/knn_pushback: omp/main_bucles.cc omp/demo_pushback.cc omp/comun.h | build
+	$(CXX) $(OPT) $(OMP) $(INC) -DVERSION_NAME='"pushback"' -o $@ omp/main_bucles.cc omp/demo_pushback.cc $(CV) $(COMUN)
+
+.PHONY: all variantes mpi ref datos clean carreras

@@ -1,53 +1,113 @@
-# 7. Tarea 1: paralelismo de bucles (solución paso a paso)
+# 7. Tarea 1: paralelismo de bucles (solución paso a paso con el código)
+
+Cada cambio tiene: **el código antes y después**, **por qué** se hace, el comando para **🍎 Mac** y
+**🐧 Linux**, y un **✅ Comprobación** con lo que tiene que salir. **No pases al siguiente cambio hasta que
+la comprobación salga bien:** si algo se rompe, sabrás exactamente qué cambio ha sido.
+
+> Las salidas que aparecen aquí son **reales**, ejecutadas en un MacBook Air M4 (10 núcleos).
+> Hasta los errores de la sección *"Provoca tú las carreras"* se han provocado de verdad.
 
 ## Partimos de
 
-`prac3_knn/knn.cc`, el original del profesorado. Este es el bucle que vamos a paralelizar:
+- El paso 0 terminado: `prac3_knn/` sin tocar, MNIST en `build/` y el Makefile con `make ref`
+  ([05](05_paso0.md)).
+- La **referencia**, que deben dar **todas** tus versiones: `Best k: 4` y `Test accuracy: 0.948` con
+  `2000 10000 500 1 10 5`.
+- El bucle que vamos a paralelizar, la región **R1** de la [Tarea 0](06_tarea0.md),
+  [`prac3_knn/knn.cc:167-181`](https://github.com/jcpd4/flik4-lunes/blob/main/prac3_knn/knn.cc#L167-L181):
+  ```cpp
+  double KNN::classifyAndEvaluate(const std::vector<TSample> &test, std::vector<int> &labels) const
+  {
+      if (test.empty()) throw std::invalid_argument("Test set is empty");
+      int matches = 0;
+      for(int i=0;i<test.size();i++)
+      {
+          std::cout<<i<<"/"<<test.size()<<"\r"<<std::flush;   // 🔴 1
+          int label = this->classify(test[i]);
+          labels.push_back(label);                             // 🔴 2
+          if(label == test[i].label) matches++;                // 🔴 3
+      }
+      return matches / (double)test.size();
+  }
+  ```
 
-```cpp
-double KNN::classifyAndEvaluate(const std::vector<TSample> &test, std::vector<int> &labels) const
-{
-    if (test.empty()) throw std::invalid_argument("Test set is empty");
-    int matches = 0;
-    for(int i=0;i<test.size();i++)
-    {
-        std::cout<<i<<"/"<<test.size()<<"\r"<<std::flush;
-        int label = this->classify(test[i]);
-        labels.push_back(label);
-        if(label == test[i].label) matches++;
-    }
-    return matches / (double)test.size();
-}
-```
-
-**Regla de oro durante toda la tarea:** después de **cada** cambio, compila y comprueba que sale la
-[referencia](README.md) (`Best k: 4`, `Test accuracy: 0.948`). Si un cambio la rompe, sabes exactamente cuál ha sido.
+**Resultado final de este apartado:**
+[`omp/knn_omp.cc`](https://github.com/jcpd4/flik4-lunes/blob/main/omp/knn_omp.cc) y
+[`omp/main_bucles.cc`](https://github.com/jcpd4/flik4-lunes/blob/main/omp/main_bucles.cc).
 
 ---
 
 ## Cambio 1: copiar `knn.cc` a `omp/knn_omp.cc`
 
-```bash
-cp prac3_knn/knn.cc omp/knn_omp.cc
+| 🍎 Mac | 🐧 Linux |
+|---|---|
+| `cp prac3_knn/knn.cc omp/knn_omp.cc` | igual |
+
+**Por qué un solo fichero para la secuencial y la paralela:** compilado **sin** `-fopenmp`, el compilador
+**ignora** los `#pragma omp` y sale el programa secuencial; **con** `-fopenmp`, el paralelo. Así los dos
+tienen **exactamente el mismo código** y el speed-up mide **solo** el paralelismo. Dilo en la memoria.
+
+## Cambio 2: el `main` con reloj de pared y línea CSV
+
+Copia el main secuencial de la P3:
+
+| 🍎 Mac | 🐧 Linux |
+|---|---|
+| `cp prac3_knn/main_seq.cc omp/main_bucles.cc` | igual |
+
+Y cambia tres cosas:
+
+**a) Reloj de pared** (nunca `clock()`). Final en
+[`omp/comun.h:21-27`](https://github.com/jcpd4/flik4-lunes/blob/main/omp/comun.h#L21-L27):
+```cpp
+#ifdef _OPENMP                 // lo define el compilador solo cuando usas -fopenmp
+#include <omp.h>
+#endif
+
+inline double reloj() {
+#ifdef _OPENMP
+    return omp_get_wtime();    // versión OpenMP
+#else
+    return elapsedTime();      // versión secuencial: steady_clock, también tiempo de pared
+#endif
+}
 ```
-Este fichero será **a la vez** la versión secuencial (compilado sin `-fopenmp`) y la paralela (con
-`-fopenmp`). Así las dos tienen exactamente el mismo código y el speed-up mide **solo** el paralelismo.
+**Por qué el `#ifdef`:** en la secuencial no hay `omp.h` ni `libgomp`, así que `omp_get_wtime()` no
+compilaría (fallaría el enlazado).
 
-## Cambio 2: un `main` con reloj de pared y CSV
+**b) Medir el mismo intervalo que en la P3** (después de cargar MNIST y hasta el final del test),
+[`omp/main_bucles.cc:52-60`](https://github.com/jcpd4/flik4-lunes/blob/main/omp/main_bucles.cc#L52-L60):
+```cpp
+double t0 = reloj();
+int k = fineTuning(...);                     // ajuste
+double t1 = reloj();
+... knnFinal.classifyAndEvaluate(...);       // test
+double t2 = reloj();
+```
 
-`omp/main_bucles.cc` = `prac3_knn/main_seq.cc` con:
-- `reloj()`: `omp_get_wtime()` si hay OpenMP (`#ifdef _OPENMP`), si no `steady_clock`. **Nunca `clock()`.**
-- Una línea `CSV,version,hilos,schedule,...` para el script de medidas.
-- El nombre de la versión entra por macro: `-DVERSION_NAME='"bucles"'`.
+**c) Una línea CSV** al final, para el script de medidas: `CSV,version,hilos,schedule,nCV,...,t_total`.
+El nombre de la versión entra por una macro (`-DVERSION_NAME='"bucles"'`).
 
-(Yo saqué lo común a `omp/comun.h` para reutilizarlo en la versión de tareas.)
-
-Reglas del Makefile, con **el mismo fichero** y solo `-fopenmp` de diferencia:
+**Makefile:** dos reglas con **el mismo código fuente**; solo cambia `-fopenmp`:
 ```make
-build/knn_seq:        ... $(CXX) $(OPT)          -DVERSION_NAME='"secuencial"' ... omp/main_bucles.cc omp/knn_omp.cc $(CV) $(COMUN)
-build/knn_omp_bucles: ... $(CXX) $(OPT) -fopenmp -DVERSION_NAME='"bucles"'     ... omp/main_bucles.cc omp/knn_omp.cc $(CV) $(COMUN)
+OMP = -fopenmp
+INC = -Iomp -I$(P3)
+CV  = $(P3)/crossValidation.cc
+COMUN = $(P3)/mnist.cc $(P3)/sample.cc
+
+build/knn_seq: omp/main_bucles.cc omp/knn_omp.cc
+	$(CXX) $(OPT)        $(INC) -DVERSION_NAME='"secuencial"' -o $@ omp/main_bucles.cc omp/knn_omp.cc $(CV) $(COMUN)
+build/knn_omp_bucles: omp/main_bucles.cc omp/knn_omp.cc
+	$(CXX) $(OPT) $(OMP) $(INC) -DVERSION_NAME='"bucles"'     -o $@ omp/main_bucles.cc omp/knn_omp.cc $(CV) $(COMUN)
 ```
-✅ `./knn_seq 2000 10000 500 1 10 5` da la referencia (todavía no hay nada paralelo).
+
+| 🍎 Mac | 🐧 Linux |
+|---|---|
+| `make build/knn_seq build/knn_omp_bucles` (usa `g++-16` solo) | igual (usa `g++`) |
+| `cd build && ./knn_seq 2000 10000 500 1 10 5 \| tr '\r' '\n' \| grep -E "^Best\|^Test acc"` | igual |
+
+✅ **Comprobación:** `Best k: 4` y `Test accuracy: 0.948` (todavía no hay nada paralelo; solo has
+reorganizado el código).
 
 ## Cambio 3: quitar el `cout` de progreso
 
@@ -57,24 +117,42 @@ build/knn_omp_bucles: ... $(CXX) $(OPT) -fopenmp -DVERSION_NAME='"bucles"'     .
 -        std::cout<<i<<"/"<<test.size()<<"\r"<<std::flush;
          int label = this->classify(test[i]);
 ```
-**Por qué:** con varios hilos, la salida sale mezclada y, peor, `cout` se convierte en un punto de
-**serialización** dentro del bucle (los hilos se esperan para escribir). Como está en el mismo fichero, **se
-quita también en la secuencial**: la comparación sigue siendo justa. **Explícalo en la memoria.**
+**Por qué:**
+- Con varios hilos, la salida sale **mezclada**.
+- `cout` es un recurso compartido: los hilos **se esperan** unos a otros para escribir (**serialización**
+  dentro del bucle paralelo).
+- Como el fichero es el mismo, **se quita también en la secuencial**: la comparación sigue siendo justa.
+
+✅ **Comprobación:** ya no necesitas el `tr '\r' '\n'`; `./knn_seq 2000 10000 500 1 10 5 | grep -E "^Best|^Test acc"`
+sigue dando `4` y `0.948`.
 
 ## Cambio 4: `reserve` en `classify`
 
+Final en [`omp/knn_omp.cc:119-122`](https://github.com/jcpd4/flik4-lunes/blob/main/omp/knn_omp.cc#L119-L122):
 ```diff
+ int KNN::classify(const TSample &test) const
+ {
++    const int n = static_cast<int>(this->train.size());
      std::vector<KNNResult> results;
-+    results.reserve(n);
-     for(int i=0;i<n;i++)
++    results.reserve(n);                       // reserva la memoria UNA vez
+-    for(int i=0;i<this->train.size();i++)
++    for (int i = 0; i < n; i++)
          results.push_back(KNNResult(test, this->train[i]));
 ```
-**Por qué:** es la lección de la Tarea 0 de la P3 (vectores dinámicos). Sin `reserve`, el vector se
-realoja ~15 veces por clasificación, y con varios hilos todos piden memoria a la vez (el `malloc` tiene
-**contención**). `results` es **local**, así que cada hilo tiene el suyo y **no hay carrera**.
+**Por qué:** es la lección de la Tarea 0 de la P3 (`vector` sin inicializar y `push_back`). Sin `reserve`,
+`results` crece duplicándose ~15 veces por clasificación (pide memoria nueva y copia). Con muchos hilos,
+todos piden memoria a la vez y el gestor de memoria tiene **contención**.
+
+**¿No es este `push_back` también una carrera?** **No**, y es clave saber explicarlo: `results` es una
+**variable local** de `classify`. Cada hilo que llama a `classify` tiene **su propia** `results` en su pila.
+La carrera de verdad es la de `labels`, que es **una sola** para todos los hilos (cambio 5).
+
+✅ **Comprobación:** sigue dando `4` y `0.948`.
 
 ## Cambio 5: `labels` con tamaño fijo
 
+Final en [`omp/knn_omp.cc:138-139`](https://github.com/jcpd4/flik4-lunes/blob/main/omp/knn_omp.cc#L138-L139)
+y [`:159`](https://github.com/jcpd4/flik4-lunes/blob/main/omp/knn_omp.cc#L159):
 ```diff
 -    int matches = 0;
 -    for(int i=0;i<test.size();i++)
@@ -87,56 +165,177 @@ realoja ~15 veces por clasificación, y con varios hilos todos piden memoria a l
 -        labels.push_back(label);
 +        labels[i] = label;         // cada iteración escribe SU posición
 ```
-**Por qué:** `push_back` concurrente es una **carrera grave**: dos hilos pueden realojar el vector a la vez
-(se corrompe la memoria) y, aunque no fallara, las etiquetas quedarían **desordenadas**. Con el tamaño
-fijo, cada iteración escribe en una **posición distinta**: sin carrera y sin sincronizar.
+**Por qué:** `push_back` en un vector **compartido** hace dos cosas no atómicas: escribir en la posición
+`size()` y aumentar `size()`. Si el vector está lleno, además **pide memoria nueva, copia y libera la
+vieja**. Dos hilos haciendo eso a la vez corrompen la memoria. Con el tamaño fijo, la iteración `i` solo
+toca `labels[i]`: **posiciones distintas, sin carrera y sin sincronizar**. Además, las etiquetas quedan **en
+orden** (con `push_back` en paralelo quedarían desordenadas).
+
+✅ **Comprobación:** sigue dando `4` y `0.948`.
 
 ## Cambio 6: comprobar `k` fuera del bucle
 
+Final en [`omp/knn_omp.cc:135-136`](https://github.com/jcpd4/flik4-lunes/blob/main/omp/knn_omp.cc#L135-L136):
 ```diff
      if (test.empty()) throw std::invalid_argument("Test set is empty");
 +    if (k < 1 || static_cast<std::size_t>(k) > train.size())
 +        throw std::invalid_argument("k must be between 1 and the training size");
 ```
-**Por qué:** `classify` lanza una excepción si `k` no es válido, y **una excepción no puede salir de una
-región paralela** de OpenMP (el programa abortaría). Así se lanza **antes** de entrar.
+**Por qué:** `classify` lanza una excepción si `k` no es válido. Una excepción **no puede salir de una
+región paralela** de OpenMP: el programa abortaría sin mensaje claro. Comprobándolo antes, se lanza
+**fuera** de la región.
 
 ## Cambio 7: la directiva
 
+Final en [`omp/knn_omp.cc:151-152`](https://github.com/jcpd4/flik4-lunes/blob/main/omp/knn_omp.cc#L151-L152):
 ```diff
 +    #pragma omp parallel for schedule(runtime) reduction(+:matches)
      for (int i = 0; i < n; i++)
+     {
+         int label = this->classify(test[i]);
+         labels[i] = label;
+         if (label == test[i].label) matches++;
+     }
 ```
-- `parallel for`: reparte las `n` iteraciones entre los hilos.
-- `reduction(+:matches)`: cada hilo suma en **su copia** (que empieza en 0) y al final se suman todas.
-- `schedule(runtime)`: la política se lee de `OMP_SCHEDULE`, así que se puede **experimentar sin recompilar**.
+| Cláusula | Qué hace |
+|---|---|
+| `parallel for` | Crea el equipo de hilos y les reparte las `n` iteraciones. Al final hay una **barrera implícita** (todos se esperan) |
+| `reduction(+:matches)` | Cada hilo tiene **su copia** de `matches` (empieza en 0) y, al final, se suman todas a la original |
+| `schedule(runtime)` | La política de reparto se lee de la variable `OMP_SCHEDULE`: **se experimenta sin recompilar** |
 
-✅ **Comprobación de corrección** (la más importante de la práctica):
+| 🍎 Mac | 🐧 Linux |
+|---|---|
+| `make build/knn_seq build/knn_omp_bucles` | igual |
+| `cd build` | igual |
+| `for t in 1 2 4 8; do OMP_NUM_THREADS=$t ./knn_omp_bucles 2000 10000 500 1 10 5 \| grep -E "^Best\|^Test acc\|^Hilos"; done` | igual |
+
+✅ **Comprobación de corrección** (la más importante de la práctica). Para **cada** número de hilos:
+```
+Best k: 4 found in ... seconds
+Test accuracy: 0.948 completed in ... seconds
+Hilos: 4 | schedule: dynamic:1 | carga: ... s | TOTAL (sin carga): ... s
+```
+**Tiene que ser idéntico, no "casi"**: cada muestra se clasifica exactamente igual que en la secuencial y
+`matches` es un entero, así que da igual el orden en que se sumen.
+
+> 💡 Fíjate en `schedule: dynamic:1`: si **no** pones `OMP_SCHEDULE`, GCC usa `dynamic,1` para
+> `schedule(runtime)`. Por eso en las medidas **siempre** se fija explícitamente (`OMP_SCHEDULE=static`).
+
+✅ **Comprobación de rendimiento:**
 ```bash
-for t in 1 2 4 8; do OMP_NUM_THREADS=$t ./knn_omp_bucles 2000 10000 500 1 10 5 | grep -E "^Best|^Test"; done
+./knn_seq 2000 10000 500 1 10 5 | grep TOTAL
+OMP_NUM_THREADS=4 OMP_SCHEDULE=static ./knn_omp_bucles 2000 10000 500 1 10 5 | grep TOTAL
 ```
-Tiene que salir **siempre** `Best k: 4` y `Test accuracy: 0.948`. **Tiene que ser idéntico, no "casi"**,
-porque cada muestra se calcula igual que en la secuencial y la suma es de enteros (el orden no importa).
+Con 4 hilos, el `TOTAL (sin carga)` debe ser **~3–3,5 veces menor** que el de `knn_seq`.
 
-✅ **Comprobación de rendimiento:** con 4 hilos, el `TOTAL (sin carga)` debe ser ~3–3,5× menor que el de
-`./knn_seq`. Si sale **igual**, no has compilado con `-fopenmp`. Si sale **más lento**, mira si tienes otra
-región paralela anidada.
+| Si sale… | Causa |
+|---|---|
+| El mismo tiempo con 1 y con 8 hilos, y `Hilos: 1` | Has compilado **sin** `-fopenmp` |
+| Más lento con hilos que sin ellos | Paralelismo anidado (otra región paralela dentro), o un `critical` alrededor de todo el cuerpo |
+
+---
+
+## 🔬 Provoca tú las carreras (para entenderlas y para la memoria)
+
+Esto es lo que pasa si te saltas los cambios 5 o 7. Está **ejecutado de verdad** en el M4 con 10 hilos.
+Las dos versiones incorrectas se compilan con:
+
+| 🍎 Mac | 🐧 Linux |
+|---|---|
+| `make carreras && cd build` | igual |
+
+(`build/knn_sin_reduction` y `build/knn_pushback`; el código de la segunda está en
+[`omp/demo_pushback.cc`](https://github.com/jcpd4/flik4-lunes/blob/main/omp/demo_pushback.cc).)
+
+### A) Sin `reduction` (`matches++` desprotegido)
+
+Quita `reduction(+:matches)` del pragma (en el repo, `-DSYNC=3` → `knn_sin_reduction`) y ejecuta varias veces con un `nTrain`
+pequeño, para que cada clasificación sea rápida y los hilos choquen más a menudo al sumar:
+```bash
+for i in 1 2 3 4 5; do OMP_NUM_THREADS=10 ./knn_sin_reduction 500 50 10000 1 3 5 | grep "^Test acc"; done
+```
+Resultado real:
+```
+Test accuracy: 0.6389        ← distinto en cada ejecución…
+Test accuracy: 0.6459
+Test accuracy: 0.6435
+Test accuracy: 0.6455
+Test accuracy: 0.6396
+(versión correcta, siempre: Test accuracy: 0.6558)   ← …y siempre MENOR que el correcto
+```
+**Por qué siempre menor:** cuando dos hilos leen el mismo valor de `matches` a la vez, los dos escriben
+`valor+1` y **se pierde un acierto**. Nunca se ganan aciertos de más.
+
+⚠️ Con los parámetros normales (`2000 10000 500`) **puede salir bien por casualidad**: cada clasificación
+tarda milisegundos y los choques son rarísimos. **Que salga bien una vez no demuestra que no haya carrera.**
+
+### B) Dejando el `push_back`
+
+Añade solo el pragma al bucle **original**, sin el cambio 5 (`knn_pushback`):
+```bash
+for i in 1 2 3 4; do OMP_NUM_THREADS=10 ./knn_pushback 2000 10000 500 1 10 5; echo "exit=$?"; done
+```
+Resultado real en el Mac: **el programa se rompe las 4 veces**:
+```
+Trace/BPT trap: 5      exit=133
+Trace/BPT trap: 5      exit=133
+Abort trap: 6          exit=134
+Abort trap: 6          exit=134
+```
+🐧 En Linux, el mismo fallo suele aparecer como `Segmentation fault (core dumped)`,
+`double free or corruption` o `free(): invalid pointer`. Si alguna vez no se rompe, las etiquetas quedan
+desordenadas igualmente.
+
+**Frase para la memoria:**
+> "Comprobamos experimentalmente las dos carreras. Sin `reduction`, la accuracy de test variaba en cada
+> ejecución y siempre por debajo del valor correcto (0,6389–0,6459 frente a 0,6558, con 10 hilos), porque
+> se perdían incrementos concurrentes de `matches`. Manteniendo el `push_back` sobre `labels`, el programa
+> abortaba (`Abort trap`), porque varios hilos realojaban el vector a la vez."
+
+---
 
 ## Cambio 8: la tabla de variables (va a la memoria)
 
+Señaladas sobre el código final,
+[`omp/knn_omp.cc:132-174`](https://github.com/jcpd4/flik4-lunes/blob/main/omp/knn_omp.cc#L132-L174):
+```cpp
+double KNN::classifyAndEvaluate(const std::vector<TSample> &test,   // test      → SHARED, solo lectura
+                                std::vector<int> &labels) const     // labels    → SHARED, posiciones disjuntas
+{                                                                   // this->train, this->k → SHARED, solo lectura
+    const int n = static_cast<int>(test.size());                    // n         → SHARED, solo lectura
+    labels.assign(n, -1);
+    int matches = 0;                                                // matches   → REDUCTION(+)
+    #pragma omp parallel for schedule(runtime) reduction(+:matches)
+    for (int i = 0; i < n; i++)                                     // i         → PRIVATE (variable del for)
+    {
+        int label = this->classify(test[i]);                        // label     → PRIVATE (declarada dentro)
+        labels[i] = label;                                          //   (results, dentro de classify → PRIVATE: local)
+        if (label == test[i].label) matches++;
+    }
+    return matches / (double)n;
+}
+```
+
 | Variable | Ámbito | Justificación |
 |---|---|---|
-| `this->train`, `this->k`, `test` | shared, solo lectura | Nadie escribe → sin carrera; una sola copia en memoria |
+| `this->train`, `this->k`, `test` | shared, solo lectura | Nadie escribe → sin carrera, y **una sola copia** en memoria |
 | `labels` | shared, escritura en posiciones disjuntas | `labels[i]` solo lo escribe la iteración `i` |
 | `matches` | reduction(+) | Acumulador |
 | `n` | shared, solo lectura | Constante |
-| `i` | private | Variable del `for` paralelo |
+| `i` | private | Variable del `for` paralelo (OpenMP la hace privada siempre) |
 | `label` | private | Declarada dentro del bucle |
 | `results` (en `classify`) | private | Local de la función → en la pila de cada hilo |
 
+**No hace falta escribir `shared(...)` ni `private(...)`** porque los valores por defecto ya son los
+correctos. Si quieres dejarlo explícito (queda muy bien en la memoria), usa `default(none)`: obliga a
+declarar **todas** las variables y el compilador te avisa si te olvidas de alguna.
+
+---
+
 ## Cambio 9: variantes para los experimentos (extra)
 
-En el mismo fichero, con macros, sin duplicar código:
+En el mismo fichero, con macros, para no duplicar código.
+[`omp/knn_omp.cc:148-172`](https://github.com/jcpd4/flik4-lunes/blob/main/omp/knn_omp.cc#L148-L172):
 ```cpp
 #if defined(PAR_DISTANCIAS)
     /* sin pragma aquí: el paralelismo está en el bucle interior de classify */
@@ -145,8 +344,9 @@ En el mismo fichero, con macros, sin duplicar código:
 #else
     #pragma omp parallel for schedule(runtime)
 #endif
-    for (...) {
-        ...
+    for (int i = 0; i < n; i++) {
+        int label = this->classify(test[i]);
+        labels[i] = label;
         if (label == test[i].label) {
 #if SYNC == 1
             #pragma omp atomic
@@ -158,38 +358,61 @@ En el mismo fichero, con macros, sin duplicar código:
             matches++;
 #endif
         }
+    }
 ```
-Y en `classify`, con `PAR_DISTANCIAS`, un `parallel for` sobre el bucle de distancias, escribiendo
-`results[i]` en un vector de tamaño fijo. Makefile: `-DSYNC=1`, `-DSYNC=2` y `-DPAR_DISTANCIAS`
-(`make variantes`).
-✅ Las tres variantes deben dar **también** la referencia. **Las tres son correctas**: lo que cambia es el **coste**.
+Y en `classify`, con `PAR_DISTANCIAS`, un `parallel for` sobre el bucle de distancias
+([`omp/knn_omp.cc:110-118`](https://github.com/jcpd4/flik4-lunes/blob/main/omp/knn_omp.cc#L110-L118)):
+```cpp
+#ifdef PAR_DISTANCIAS
+    std::vector<KNNResult> results(n);           // tamaño fijo (no push_back concurrente)
+    #pragma omp parallel for schedule(static)
+    for (int i = 0; i < n; i++)
+        results[i] = KNNResult(test, this->train[i]);
+#else
+    ...
+```
+
+| 🍎 Mac | 🐧 Linux |
+|---|---|
+| `make variantes` | igual |
+| `cd build && for v in knn_omp_bucles_atomic knn_omp_bucles_critical knn_omp_distancias; do OMP_NUM_THREADS=8 ./$v 2000 10000 500 1 10 5 \| grep -E "^Best\|^Test acc"; done` | igual |
+
+✅ **Comprobación:** **las tres** dan `Best k: 4` y `Test accuracy: 0.948`. **Las tres son correctas**; lo
+que cambia es el **coste** (se mide en [09](09_tarea3_medir.md)).
 
 ## Cambio 10: experimentos de `schedule`
 
-```bash
-for s in static static,1 static,16 dynamic,1 dynamic,16 guided,1 guided,16; do
-  OMP_NUM_THREADS=10 OMP_SCHEDULE=$s ./knn_omp_bucles 4000 20000 1000 1 10 5 | grep '^CSV'
-done
-```
-(`bench.sh` lo hace con repeticiones: parte `schedule`.) Resultados y explicación en [09](09_tarea3_medir.md).
+| 🍎 Mac | 🐧 Linux |
+|---|---|
+| `for s in static static,1 static,16 dynamic,1 dynamic,16 guided,1 guided,16; do echo -n "$s: "; OMP_NUM_THREADS=10 OMP_SCHEDULE=$s ./knn_omp_bucles 4000 20000 1000 1 10 5 \| grep -o "TOTAL.*"; done` | igual, con `OMP_NUM_THREADS=` el nº de núcleos del PC |
+
+✅ **Comprobación:** cada línea muestra el schedule que has pedido (lo confirma la línea `Hilos: … |
+schedule: …` del programa). Las medidas con repeticiones las hace `bench.sh` (parte `schedule`), y los
+resultados y su explicación están en [09](09_tarea3_medir.md).
+
+---
 
 ## `collapse` y bucle anidado: la respuesta
 
-- **`collapse` no es aplicable** al par muestras/distancias: no están **perfectamente anidados** (entre
-  ellos están `std::sort`, `histogram` y `maxVotesLabel`), y además el bucle interior rellena un vector que
-  después se ordena entero.
-- **Anidado (distancias):** correcto, pero lento. Se abre y cierra una región paralela **por cada muestra**
-  para repartir trabajos de 196 operaciones. Se mide con la variante `distancias` (ver
-  [09](09_tarea3_medir.md)).
-- `collapse(2)` **sí** encajaría en (K, fold) si se reescribe `fineTuning`, pero ese nivel lo usamos en la
-  versión de tareas.
+- **`collapse` no es aplicable** al par muestras/distancias: exige bucles **perfectamente anidados** (nada
+  entre un `for` y el siguiente). Aquí hay mucho en medio: `classify` hace el bucle de distancias, luego
+  `std::sort`, `histogram` y `maxVotesLabel`. Además, el bucle interior rellena un vector que después **se
+  ordena entero** (dependencia).
+- **Anidado (distancias):** es correcto (la variante `distancias` da `0.948`), pero se abre y cierra una
+  región paralela **por cada muestra**, para repartir trabajos de ~200 operaciones. Se mide en
+  [09](09_tarea3_medir.md).
+- `collapse(2)` **sí** encajaría en (K, fold), si se reescribe `fineTuning` con los dos bucles seguidos;
+  ese nivel lo usamos en la versión de tareas.
 
-## ❌ Errores típicos (y cómo los notas)
+## ❌ Resumen de errores típicos
 
-| Error | Síntoma |
+| Error | Síntoma (comprobado) |
 |---|---|
-| Olvidar `reduction` | `Test accuracy` **a veces** algo menor que 0.948 (se pierden incrementos). Puede salir bien por casualidad, porque `matches++` es raro frente al coste de `classify`: **que salga bien una vez no demuestra nada** |
-| Dejar `push_back` | Cuelgues, `double free or corruption` o accuracies distintas en cada ejecución |
-| `critical` alrededor de todo el cuerpo | Correcto pero **sin speed-up** (serializas todo) |
-| Compilar sin `-fopenmp` | Correcto, pero el mismo tiempo con 1 o con 8 hilos |
+| Olvidar `reduction` | Accuracy de test **distinta en cada ejecución** y **menor** que la correcta (0,64 frente a 0,6558) |
+| Dejar `push_back` | `Abort trap: 6` / `Trace/BPT trap: 5` (Mac), `Segmentation fault` o `double free` (Linux) |
+| `critical` alrededor de todo el cuerpo | Correcto pero **sin speed-up** (serializas todo el trabajo) |
+| Compilar sin `-fopenmp` | Correcto, pero `Hilos: 1` y el mismo tiempo con cualquier `OMP_NUM_THREADS` |
+| No fijar `OMP_SCHEDULE` | Usa `dynamic,1` (en GCC) sin que lo sepas |
 | `clock()` para medir | El tiempo "sube" al añadir hilos |
+
+**Siguiente:** [8. Tarea 2](08_tarea2_tareas.md).
