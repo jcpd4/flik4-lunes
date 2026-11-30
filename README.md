@@ -4,6 +4,36 @@
 > verdad y no dejarse nada de lo que se evalúa.
 > Entrega: **memoria única + código + Makefile**, por UACloud, **hasta el 27 de diciembre**. Hay **3 sesiones**.
 
+## ⚡ El código ya está en este repo
+
+| Carpeta / fichero | Qué es |
+|---|---|
+| [`prac3_knn/`](prac3_knn/) | Código kNN de la **Práctica 3, sin tocar**: el secuencial del profesorado (`main.cc`, `knn.cc`, `crossValidation.*`…), `main_seq.cc` (secuencial con la talla por parámetro) y `knn_mpi.cc` (la versión MPI) |
+| [`omp/knn_omp.cc`](omp/knn_omp.cc) | **Versión 1 (bucles)**: `knn.cc` con `parallel for` + `reduction` en `classifyAndEvaluate`. **Compilado sin `-fopenmp` es la secuencial de referencia** |
+| [`omp/main_bucles.cc`](omp/main_bucles.cc) | `main` de la secuencial y de la de bucles (el `main_seq.cc` de la P3 con reloj de pared y CSV) |
+| [`omp/main_tareas.cc`](omp/main_tareas.cc) | **Versión 2 (tareas)**: 5 tareas *split* + 50 tareas (K, fold) con `depend`, `taskwait` y `taskloop` para el test |
+| [`omp/comun.h`](omp/comun.h) | Argumentos, carga de MNIST, reloj (`omp_get_wtime`) y línea CSV comunes |
+| [`Makefile`](Makefile) | `make` (las 3 versiones), `make variantes` (atomic, critical, distancias), `make mpi`, `make ref`, `make datos` |
+| [`scripts/bench.sh`](scripts/bench.sh) | Todas las medidas → `resultados/omp.csv` (+ `mpi_local.csv` y `sistema.txt`) |
+
+```bash
+git clone https://github.com/jcpd4/flik4-lunes.git && cd flik4-lunes
+make datos                    # descarga MNIST en build/ (solo la primera vez)
+make                          # build/knn_seq, build/knn_omp_bucles, build/knn_omp_tareas
+cd build
+./knn_seq 4000 20000 1000 1 10 5
+OMP_NUM_THREADS=8 OMP_SCHEDULE=static ./knn_omp_bucles 4000 20000 1000 1 10 5
+OMP_NUM_THREADS=8 ./knn_omp_tareas 4000 20000 1000 1 10 5
+cd .. && ./scripts/bench.sh   # todas las medidas (tarda; REPS=1 para una prueba rápida)
+```
+
+**Corrección comprobada:** con `2000 10000 500 1 10 5`, la secuencial, la de bucles (1, 4 y 8 hilos),
+la de tareas (1, 4 y 8 hilos) y las variantes atomic, critical y distancias dan **exactamente** las mismas
+accuracies por K, el mismo mejor K (4) y la misma accuracy de test (0,948). También son idénticas a las
+del **secuencial original de la P3** (`make ref`).
+
+> **En Mac** el Makefile usa solo `g++-16` (Homebrew), porque el g++ de Apple no trae OpenMP. En Linux usa `g++`.
+
 ## Índice
 
 1. [La idea en 1 minuto](#1-la-idea-en-1-minuto)
@@ -133,44 +163,40 @@ Hay **4 niveles** donde se podría paralelizar, de grano grueso a fino:
 
 ## 5. Paso 0: preparar el proyecto
 
-### 5.1 Estructura recomendada
-
-Haz una carpeta nueva para la práctica 4 y copia el código **secuencial original** (no el MPI):
+### 5.1 Estructura (la de este repo)
 
 ```
-practica4/
+flik4-lunes/
 ├── Makefile
-├── src/                    ← copia de knn2 (main.cc, knn.cc, knn.h, crossValidation.*, mnist.*, sample.*, timer.h, main_seq.cc)
-├── omp_bucles/             ← versión 1: knn.cc modificado (y lo que haga falta)
-├── omp_tareas/             ← versión 2: fineTuning/validate con tareas
-├── scripts/bench.sh        ← batería de medidas → resultados/omp.csv
-├── scripts/graficas.py
-├── resultados/  graficas/
-├── get_dataset.sh
-└── MEMORIA.md
+├── prac3_knn/          ← código de la Práctica 3 SIN TOCAR (secuencial original + knn_mpi.cc)
+├── omp/
+│   ├── knn_omp.cc      ← versión 1 (bucles); sin -fopenmp = secuencial de referencia
+│   ├── main_bucles.cc  ← main de la secuencial y de la de bucles
+│   ├── main_tareas.cc  ← versión 2 (tareas)
+│   └── comun.h
+├── scripts/bench.sh  scripts/get_dataset.sh
+├── build/              ← ejecutables y MNIST (no se suben a git)
+└── resultados/         ← lo que escribe bench.sh
 ```
 
-Reutiliza `main_seq.cc` de la Práctica 3: es el `main.cc` original con el tamaño por parámetro
-(`nCV nTrain nTest minK maxK folds`). Así **las tres versiones** (secuencial, bucles y tareas) reciben
-**los mismos argumentos** y comparas exactamente lo mismo que con MPI.
+Las dos versiones OpenMP salen del **secuencial original**, no del MPI, como pide el enunciado.
+Todas reciben **los mismos argumentos** que `main_seq.cc` de la P3 (`nCV nTrain nTest minK maxK folds`),
+así que se compara exactamente lo mismo que con MPI.
+
+**Por qué la secuencial y la de bucles son el mismo fichero:** sin `-fopenmp`, el compilador ignora los
+`#pragma omp` y el resultado es el programa secuencial. Así la secuencial tiene **exactamente** las mismas
+mejoras que la paralela (sin el `cout` de progreso y con `reserve`), y el speed-up mide **solo** el
+paralelismo. Si quitaras el `cout` solo en la paralela, la estarías favoreciendo. Explícalo en la memoria.
 
 ### 5.2 Makefile
 
-Que tenga un objetivo por versión, con **las mismas opciones de optimización** para todas:
+Todas las versiones con **las mismas opciones** (`-O2`). La clave está en estas tres reglas:
 
 ```make
-CXX ?= g++
-CXXFLAGS = -O2 -std=c++17 -Isrc
-COMUN = src/mnist.cc src/sample.cc
-
-all: build/knn_seq build/knn_omp_bucles build/knn_omp_tareas
-
-build/knn_seq: ...            # SIN -fopenmp (la referencia secuencial)
-	$(CXX) $(CXXFLAGS) -o $@ src/main_seq.cc src/knn.cc src/crossValidation.cc $(COMUN)
-build/knn_omp_bucles: ...     # CON -fopenmp
-	$(CXX) $(CXXFLAGS) -fopenmp -o $@ ...
-build/knn_omp_tareas: ...
-	$(CXX) $(CXXFLAGS) -fopenmp -o $@ ...
+build/knn_seq:        ... $(CXX) $(OPT)          -DVERSION_NAME='"secuencial"' ... omp/main_bucles.cc omp/knn_omp.cc ...
+build/knn_omp_bucles: ... $(CXX) $(OPT) -fopenmp -DVERSION_NAME='"bucles"'     ... omp/main_bucles.cc omp/knn_omp.cc ...
+build/knn_omp_tareas: ... $(CXX) $(OPT) -fopenmp ... omp/main_tareas.cc build/obj/knn_seq.o ...
+#                                                    ↑ knn_omp.cc compilado SIN -fopenmp → sin paralelismo anidado
 ```
 
 ### 5.3 Primero, un "hola mundo" de OpenMP
@@ -519,6 +545,14 @@ compilación y recursos comparables**. Por tanto:
 - Si los datos de MPI que tienes son del **clúster de varios PCs**, preséntalos **aparte** e indica que esa
   diferencia de entorno limita la comparación (red frente a memoria compartida).
 - Compara estrategias **equivalentes**: `datos` (MPI) con `bucles` (OpenMP) y `tareas` (MPI) con `tareas` (OpenMP).
+- ⚠️ **Cuidado:** `knn_mpi` de la P3 lleva **optimizaciones propias** (divide cada fold una sola vez y no copia
+  el train en cada `KNN`). Por eso, **con 1 proceso ya es ~1,7× más rápido** que `knn_seq` (medido:
+  0,19 s frente a 0,33 s con `500 3000 200`). Así que:
+  - compara los **tiempos absolutos** de MPI y OpenMP indicando esta diferencia, y
+  - compara la **escalabilidad** con el speed-up de **cada uno respecto a su propia versión de 1 proceso o 1 hilo**.
+
+  Decirlo explícitamente es justo lo que pide el enunciado ("indicad cualquier diferencia que limite la comparación").
+- `./scripts/bench.sh` ya ejecuta `knn_mpi` en el mismo PC con los mismos argumentos → `resultados/mpi_local.csv`.
 
 ### 10.2 Diferencias que tienes que discutir
 
